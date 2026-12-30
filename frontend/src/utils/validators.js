@@ -62,10 +62,78 @@ export const normalizeRUT = (rut) => {
   return rut.replace(/[^0-9kK]/g, '').toUpperCase();
 };
 
-// Valida formato estándar de correo electrónico
+// Valida formato estándar de correo electrónico y bloquea typos frecuentes de TLD
+const EMAIL_TYPO_TLDS = new Set(['con', 'cm', 'comm', 'cmo', 'xom', 'lcl', 'vom', 'nett', 'orgg']);
+
 export const validateEmail = (email) => {
   if (!email || typeof email !== 'string') return false;
-  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+  const clean = email.trim().toLowerCase();
+  if (!clean || clean.length > EMAIL_MAX_LENGTH || clean.includes('..')) return false;
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) return false;
+
+  const [localPart, domain] = clean.split('@');
+  if (!localPart || !domain || localPart.startsWith('.') || localPart.endsWith('.')) return false;
+
+  const labels = domain.split('.');
+  if (labels.some((label) => !label || label.startsWith('-') || label.endsWith('-'))) return false;
+
+  return !EMAIL_TYPO_TLDS.has(labels[labels.length - 1]);
+};
+
+// Nombre y Apellido: solo letras (incluidas tildes y ñ) y espacios, entre 2 y 30 caracteres cada uno
+export const PERSON_NAME_RULES = {
+  minLength: 2,
+  maxLength: 30,
+};
+
+export const EMAIL_MAX_LENGTH = 100;
+export const PASSWORD_RULES = { minLength: 8, maxLength: 64 };
+export const PHONE_LOCAL_LENGTH = 9;
+
+export const cleanDisplayText = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  return value.trim().replace(/\s+/g, ' ');
+};
+
+export const sanitizePersonNameInput = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  return value.replace(/[^\p{L}\s]/gu, '').slice(0, PERSON_NAME_RULES.maxLength);
+};
+
+export const containsEmoji = (value) => {
+  if (!value || typeof value !== 'string') return false;
+  return /\p{Extended_Pictographic}/u.test(value);
+};
+
+export const validatePersonName = (name) => {
+  const clean = cleanDisplayText(name);
+  if (clean.length < PERSON_NAME_RULES.minLength || clean.length > PERSON_NAME_RULES.maxLength) {
+    return false;
+  }
+  return /^[\p{L}\s]+$/u.test(clean);
+};
+
+// Teléfono móvil chileno (+56 fijo en UI): solo dígitos, máximo 9 dígitos locales
+export const sanitizeChilePhoneDigits = (value) => {
+  if (!value || typeof value !== 'string') return '';
+  let digits = value.replace(/\D/g, '');
+  if (digits.startsWith('56') && digits.length > PHONE_LOCAL_LENGTH) {
+    digits = digits.slice(2);
+  }
+  return digits.slice(0, PHONE_LOCAL_LENGTH);
+};
+
+export const formatChilePhoneLocal = (value) => {
+  const digits = sanitizeChilePhoneDigits(value);
+  if (digits.length <= 1) return digits;
+  if (digits.length <= 5) return `${digits.slice(0, 1)} ${digits.slice(1)}`;
+  return `${digits.slice(0, 1)} ${digits.slice(1, 5)} ${digits.slice(5)}`;
+};
+
+export const validateChilePhone = (phone) => {
+  if (!phone || typeof phone !== 'string') return false;
+  const digits = sanitizeChilePhoneDigits(phone);
+  return digits.length === PHONE_LOCAL_LENGTH && digits.startsWith('9');
 };
 
 // Obtiene iniciales para Avatar (ej: "Juan Pérez" -> "JP")

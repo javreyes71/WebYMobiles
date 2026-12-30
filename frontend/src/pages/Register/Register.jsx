@@ -1,13 +1,29 @@
 import React, { useState, useEffect } from 'react';
-import { Alert, MenuItem } from '@mui/material';
+import { Alert, InputAdornment, MenuItem } from '@mui/material';
 import CustomTextField from '@/components/atoms/TextField/CustomTextField';
 import CustomButton from '@/components/atoms/Button/CustomButton';
 import { useAuth } from '@/context/AuthContext';
-import { validateRUT, formatRUT, validateEmail, handleRutKeyDown } from '@/utils/validators';
+import {
+  EMAIL_MAX_LENGTH,
+  PASSWORD_RULES,
+  PERSON_NAME_RULES,
+  cleanDisplayText,
+  containsEmoji,
+  formatChilePhoneLocal,
+  validateRUT,
+  formatRUT,
+  validateEmail,
+  validatePersonName,
+  sanitizePersonNameInput,
+  validateChilePhone,
+  sanitizeChilePhoneDigits,
+  handleRutKeyDown,
+} from '@/utils/validators';
 import { ROLES } from '@/utils/roles';
 
 const initialForm = {
   nombre: '',
+  apellido: '',
   nombreTienda: '',
   rut: '',
   correo: '',
@@ -49,8 +65,20 @@ const Register = ({ isOpen, onClose, onSwitchToLogin }) => {
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    const processedValue = name === 'rut' ? formatRUT(value) : value;
+    let processedValue = value;
+    if (name === 'rut') {
+      processedValue = formatRUT(value);
+    } else if (name === 'nombre' || name === 'apellido') {
+      processedValue = sanitizePersonNameInput(value);
+    } else if (name === 'telefono') {
+      processedValue = formatChilePhoneLocal(value);
+    }
     setFormData((prev) => ({ ...prev, [name]: processedValue }));
+
+    if ((name === 'nombre' || name === 'apellido' || name === 'nombreTienda' || name === 'direccion') && containsEmoji(value)) {
+      setErrors((prev) => ({ ...prev, [name]: 'Este campo no puede contener emojis.' }));
+      return;
+    }
 
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: '' }));
@@ -60,23 +88,37 @@ const Register = ({ isOpen, onClose, onSwitchToLogin }) => {
 
   const validateForm = () => {
     const nextErrors = {};
-    if (!formData.nombre.trim() || formData.nombre.trim().length < 2) {
-      nextErrors.nombre = 'Ingresa tu nombre completo (mínimo 2 caracteres).';
+    if (!validatePersonName(formData.nombre)) {
+      nextErrors.nombre = `Ingresa tu nombre (${PERSON_NAME_RULES.minLength} a ${PERSON_NAME_RULES.maxLength} caracteres, solo letras y espacios).`;
+    }
+    if (!validatePersonName(formData.apellido)) {
+      nextErrors.apellido = `Ingresa tu apellido (${PERSON_NAME_RULES.minLength} a ${PERSON_NAME_RULES.maxLength} caracteres, solo letras y espacios).`;
     }
     if (isCommercialRole && (!formData.nombreTienda.trim() || formData.nombreTienda.trim().length < 2)) {
       nextErrors.nombreTienda = 'Ingresa el nombre de tu tienda o marca profesional.';
+    } else if (isCommercialRole && containsEmoji(formData.nombreTienda)) {
+      nextErrors.nombreTienda = 'El nombre de la tienda no puede contener emojis.';
     }
     if (!validateRUT(formData.rut)) {
       nextErrors.rut = 'Ingresa un RUT chileno válido.';
     }
-    if (!validateEmail(formData.correo)) {
+    if (containsEmoji(formData.correo)) {
+      nextErrors.correo = 'El correo no puede contener emojis.';
+    } else if (!validateEmail(formData.correo)) {
       nextErrors.correo = 'Ingresa un correo electrónico válido.';
+    }
+    if (formData.telefono.trim() && !validateChilePhone(formData.telefono)) {
+      nextErrors.telefono = 'Ingresa los 9 dígitos de tu celular chileno (debe empezar con 9).';
     }
     if (!formData.direccion.trim()) {
       nextErrors.direccion = 'La dirección es obligatoria.';
+    } else if (containsEmoji(formData.direccion)) {
+      nextErrors.direccion = 'La dirección no puede contener emojis.';
     }
-    if (!formData.password || formData.password.length < 8) {
-      nextErrors.password = 'Mínimo 8 caracteres.';
+    if (!formData.password || formData.password.length < PASSWORD_RULES.minLength) {
+      nextErrors.password = `Mínimo ${PASSWORD_RULES.minLength} caracteres.`;
+    } else if (formData.password.length > PASSWORD_RULES.maxLength) {
+      nextErrors.password = `Máximo ${PASSWORD_RULES.maxLength} caracteres.`;
     }
     if (formData.password !== formData.confirmPassword) {
       nextErrors.confirmPassword = 'Las contraseñas no coinciden.';
@@ -92,7 +134,15 @@ const Register = ({ isOpen, onClose, onSwitchToLogin }) => {
     setIsLoading(true);
     setServerError('');
 
-    const response = await register(formData);
+    const localDigits = sanitizeChilePhoneDigits(formData.telefono);
+    const payload = {
+      ...formData,
+      nombre: `${cleanDisplayText(formData.nombre)} ${cleanDisplayText(formData.apellido)}`.trim(),
+      correo: formData.correo.trim().toLowerCase(),
+      telefono: localDigits ? `56${localDigits}` : '',
+    };
+
+    const response = await register(payload);
     setIsLoading(false);
 
     if (response.success) {
@@ -145,13 +195,26 @@ const Register = ({ isOpen, onClose, onSwitchToLogin }) => {
 
               <CustomTextField
                 name="nombre"
-                label="Nombre completo"
-                placeholder="Ej: Ana Soto"
+                label="Nombre"
+                placeholder="Ej: Ana"
                 value={formData.nombre}
                 onChange={handleChange}
+                inputProps={{ maxLength: PERSON_NAME_RULES.maxLength }}
                 required
                 error={Boolean(errors.nombre)}
-                helperText={errors.nombre}
+                helperText={errors.nombre || `Solo letras y espacios (máx. ${PERSON_NAME_RULES.maxLength}).`}
+              />
+
+              <CustomTextField
+                name="apellido"
+                label="Apellido"
+                placeholder="Ej: Soto"
+                value={formData.apellido}
+                onChange={handleChange}
+                inputProps={{ maxLength: PERSON_NAME_RULES.maxLength }}
+                required
+                error={Boolean(errors.apellido)}
+                helperText={errors.apellido || `Solo letras y espacios (máx. ${PERSON_NAME_RULES.maxLength}).`}
               />
 
               <CustomTextField
@@ -174,17 +237,25 @@ const Register = ({ isOpen, onClose, onSwitchToLogin }) => {
                 placeholder="nombre@dominio.cl"
                 value={formData.correo}
                 onChange={handleChange}
+                onBlur={() => setFormData((prev) => ({ ...prev, correo: prev.correo.trim() }))}
+                inputProps={{ maxLength: EMAIL_MAX_LENGTH }}
                 required
                 error={Boolean(errors.correo)}
-                helperText={errors.correo}
+                helperText={errors.correo || `Máx. ${EMAIL_MAX_LENGTH} caracteres.`}
               />
 
               <CustomTextField
                 name="telefono"
                 label="Teléfono móvil"
-                placeholder="+56 9 1234 5678"
+                placeholder="9 1234 5678"
                 value={formData.telefono}
                 onChange={handleChange}
+                InputProps={{
+                  startAdornment: <InputAdornment position="start">+56</InputAdornment>,
+                }}
+                inputProps={{ maxLength: 11, inputMode: 'numeric' }}
+                error={Boolean(errors.telefono)}
+                helperText={errors.telefono || 'Solo números, 9 dígitos (ej: 9 1234 5678).'}
               />
 
               <CustomTextField

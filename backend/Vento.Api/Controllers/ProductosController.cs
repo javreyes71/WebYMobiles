@@ -79,6 +79,7 @@ public class ProductosController : ControllerBase
         var items = await query
             .OrderByDescending(p => p.Destacado)
             .ThenByDescending(p => p.UltimaActividad)
+            .ThenBy(p => p.Sku)
             .Take(120)
             .ToListAsync();
 
@@ -99,7 +100,11 @@ public class ProductosController : ControllerBase
             query = query.Where(p => p.OwnerRun == callerRun);
         }
 
-        var items = await query.OrderByDescending(p => p.UltimaActividad).Take(200).ToListAsync();
+        var items = await query
+            .OrderByDescending(p => p.UltimaActividad)
+            .ThenBy(p => p.Sku)
+            .Take(200)
+            .ToListAsync();
         var dtos = await _catalogoService.MapProductosAsync(items);
         return Ok(ApiResponse<List<ProductoDto>>.Ok(dtos, "Inventario propio obtenido."));
     }
@@ -344,17 +349,19 @@ public class ProductosController : ControllerBase
         }
 
         // Sincronizar stock real en tablas `stock` y `vende` de BD2 (activa trg_08 alerta < 10 y trg_11 visibilidad = 0)
-        var carRel = await (
+        var stockIds = await (
             from c in _context.Contiene
             join ca in _context.Caracteristicas on c.IdCaracteristicas equals ca.IdCaracteristicas
-            where c.SkuProducto == sku
-            select ca
-        ).FirstOrDefaultAsync();
+            where c.SkuProducto == sku && ca.IdStock.HasValue
+            select ca.IdStock!.Value
+        ).Distinct().ToListAsync();
 
-        if (carRel?.IdStock is not null)
+        if (stockIds.Count > 0)
         {
-            var stockRow = await _context.Stocks.FirstOrDefaultAsync(s => s.IdStock == carRel.IdStock);
-            if (stockRow is not null)
+            var stockRows = await _context.Stocks
+                .Where(s => stockIds.Contains(s.IdStock))
+                .ToListAsync();
+            foreach (var stockRow in stockRows)
             {
                 stockRow.Cantidad = nuevoStock;
             }
@@ -400,17 +407,19 @@ public class ProductosController : ControllerBase
         producto.StockActual = dto.Stock;
         producto.Visible = dto.Stock > 0;
 
-        var stockId = await (
+        var stockIds = await (
             from c in _context.Contiene
             join ca in _context.Caracteristicas on c.IdCaracteristicas equals ca.IdCaracteristicas
-            where c.SkuProducto == sku
-            select ca.IdStock
-        ).FirstOrDefaultAsync();
+            where c.SkuProducto == sku && ca.IdStock.HasValue
+            select ca.IdStock!.Value
+        ).Distinct().ToListAsync();
 
-        if (stockId.HasValue)
+        if (stockIds.Count > 0)
         {
-            var stockEntity = await _context.Stocks.FirstOrDefaultAsync(s => s.IdStock == stockId.Value);
-            if (stockEntity is not null)
+            var stockEntities = await _context.Stocks
+                .Where(s => stockIds.Contains(s.IdStock))
+                .ToListAsync();
+            foreach (var stockEntity in stockEntities)
             {
                 stockEntity.Cantidad = dto.Stock;
             }

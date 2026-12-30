@@ -1,5 +1,6 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
@@ -22,12 +23,77 @@ public partial class AuthAndUserService
         _config = config;
     }
 
+    public const int PasswordMinLength = 8;
+    public const int PasswordMaxLength = 64;
+    public const int PersonNameMinLength = 2;
+    public const int PersonNameMaxLength = 61;
+    private const string PreHashedPrefix = "$v2$";
+
+    private static string PreHashPassword(string plainPassword)
+        => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(plainPassword)));
+
+    /// <summary>
+    /// Hashea contraseñas de hasta 128 caracteres (incluyendo UTF-8 multibyte, tildes, ñ y emojis)
+    /// evitando el truncado silencioso a 72 bytes propio de BCrypt.
+    /// </summary>
+    public static string HashPassword(string plainPassword)
+        => $"{PreHashedPrefix}{BCrypt.Net.BCrypt.HashPassword(PreHashPassword(plainPassword))}";
+
+    private static readonly HashSet<string> EmailTypoTlds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "con", "cm", "comm", "cmo", "xom", "lcl", "vom", "nett", "orgg"
+    };
+
     public static bool IsValidEmail(string? email)
     {
         if (string.IsNullOrWhiteSpace(email)) return false;
-        var clean = email.Trim();
-        return !clean.Contains("..") && EmailRegex().IsMatch(clean);
+        var clean = email.Trim().ToLowerInvariant();
+        if (clean.Length > 100 || clean.Contains("..") || !EmailRegex().IsMatch(clean)) return false;
+
+        var atIndex = clean.IndexOf('@');
+        if (atIndex <= 0 || atIndex != clean.LastIndexOf('@')) return false;
+        var local = clean[..atIndex];
+        var domain = clean[(atIndex + 1)..];
+        if (local.StartsWith('.') || local.EndsWith('.') || string.IsNullOrWhiteSpace(domain)) return false;
+
+        var labels = domain.Split('.');
+        if (labels.Any(l => l.Length == 0 || l.StartsWith('-') || l.EndsWith('-'))) return false;
+
+        var tld = labels[^1];
+        return tld.Length >= 2 && !EmailTypoTlds.Contains(tld);
     }
+
+    public static string NormalizePersonName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return string.Empty;
+        return string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    public static bool IsValidPersonName(string? name)
+    {
+        var clean = NormalizePersonName(name);
+        return clean.Length >= PersonNameMinLength
+               && clean.Length <= PersonNameMaxLength
+               && PersonNameRegex().IsMatch(clean);
+    }
+
+    public static bool IsValidChilePhone(string? phone)
+    {
+        if (string.IsNullOrWhiteSpace(phone)) return false;
+        var value = phone.Trim();
+        if (!PhoneCharsRegex().IsMatch(value)) return false;
+        var digits = new string(value.Where(char.IsDigit).ToArray());
+        if (digits.StartsWith("56", StringComparison.Ordinal) && digits.Length > 9)
+        {
+            digits = digits[2..];
+        }
+        return digits.Length == 9 && digits.StartsWith("9", StringComparison.Ordinal);
+    }
+
+    public static bool IsValidPasswordLength(string? password)
+        => !string.IsNullOrEmpty(password)
+           && password.Length >= PasswordMinLength
+           && password.Length <= PasswordMaxLength;
 
     /// <summary>
     /// Verifica hash BCrypt y soporta migración transparente en primer login para cuentas
@@ -40,6 +106,12 @@ public partial class AuthAndUserService
             return false;
         }
 
+        if (usuario.ClaveAcceso.StartsWith(PreHashedPrefix, StringComparison.Ordinal))
+        {
+            var bcryptHash = usuario.ClaveAcceso[PreHashedPrefix.Length..];
+            return BCrypt.Net.BCrypt.Verify(PreHashPassword(plainPassword), bcryptHash);
+        }
+
         if (usuario.ClaveAcceso.StartsWith("$2a$")
             || usuario.ClaveAcceso.StartsWith("$2b$")
             || usuario.ClaveAcceso.StartsWith("$2y$"))
@@ -49,7 +121,7 @@ public partial class AuthAndUserService
 
         if (string.Equals(usuario.ClaveAcceso, plainPassword, StringComparison.Ordinal))
         {
-            usuario.ClaveAcceso = BCrypt.Net.BCrypt.HashPassword(plainPassword);
+            usuario.ClaveAcceso = HashPassword(plainPassword);
             await _context.SaveChangesAsync();
             return true;
         }
@@ -212,4 +284,10 @@ public partial class AuthAndUserService
 
     [GeneratedRegex(@"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")]
     private static partial Regex EmailRegex();
+
+    [GeneratedRegex(@"^[\p{L}\s]+$")]
+    private static partial Regex PersonNameRegex();
+
+    [GeneratedRegex(@"^[+0-9\s().\-]+$")]
+    private static partial Regex PhoneCharsRegex();
 }

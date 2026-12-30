@@ -31,9 +31,14 @@ public class AuthController : ControllerBase
         {
             errors.Add("Ingresa un RUT chileno válido (ej: 12.345.678-5).");
         }
-        if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 4)
+        if (string.IsNullOrEmpty(dto.Password))
         {
             errors.Add("Ingresa tu contraseña para continuar.");
+        }
+        else if (dto.Password.Length < AuthAndUserService.PasswordMinLength
+                 || dto.Password.Length > AuthAndUserService.PasswordMaxLength)
+        {
+            errors.Add($"La contraseña debe tener entre {AuthAndUserService.PasswordMinLength} y {AuthAndUserService.PasswordMaxLength} caracteres.");
         }
 
         if (errors.Count > 0)
@@ -147,14 +152,15 @@ public class AuthController : ControllerBase
             "Si los datos corresponden a una cuenta activa, hemos enviado las instrucciones de recuperación al correo registrado."));
     }
 
+    [Authorize]
     [HttpPost("cambiar-password")]
     public async Task<IActionResult> CambiarPassword([FromBody] CambiarPasswordDto dto)
     {
-        if (string.IsNullOrWhiteSpace(dto.NewPassword) || dto.NewPassword.Length < 8)
+        if (!AuthAndUserService.IsValidPasswordLength(dto.NewPassword))
         {
             return BadRequest(ApiResponse.Fail(
                 "Datos inválidos.",
-                "La nueva contraseña debe tener al menos 8 caracteres."));
+                $"La nueva contraseña debe tener entre {AuthAndUserService.PasswordMinLength} y {AuthAndUserService.PasswordMaxLength} caracteres."));
         }
 
         var targetRun = !string.IsNullOrWhiteSpace(dto.UserId)
@@ -182,7 +188,10 @@ public class AuthController : ControllerBase
             return NotFound(ApiResponse.Fail("Usuario no encontrado."));
         }
 
-        if (!User.IsInRole("Admin"))
+        var isSelfChange = !string.IsNullOrWhiteSpace(callerRun)
+            && string.Equals(callerRun, targetRun, StringComparison.OrdinalIgnoreCase);
+
+        if (!User.IsInRole("Admin") || isSelfChange)
         {
             var validCurrent = await _authService.VerifyAndUpgradePasswordAsync(usuario, dto.CurrentPassword ?? string.Empty);
             if (!validCurrent)
@@ -193,7 +202,7 @@ public class AuthController : ControllerBase
             }
         }
 
-        usuario.ClaveAcceso = BCrypt.Net.BCrypt.HashPassword(dto.NewPassword);
+        usuario.ClaveAcceso = AuthAndUserService.HashPassword(dto.NewPassword!);
         await _context.SaveChangesAsync();
 
         return Ok(ApiResponse<object?>.Ok(null, "Contraseña actualizada correctamente."));
@@ -212,25 +221,29 @@ public class AuthController : ControllerBase
         }
 
         var errors = new List<string>();
-        var nombre = (dto.Nombre ?? string.Empty).Trim();
+        var nombre = AuthAndUserService.NormalizePersonName(dto.Nombre);
         var correo = (dto.Correo ?? string.Empty).Trim().ToLowerInvariant();
         var direccionTexto = (dto.Direccion ?? string.Empty).Trim();
 
-        if (nombre.Length < 2 || nombre.Length > 100)
+        if (!AuthAndUserService.IsValidPersonName(nombre))
         {
-            errors.Add("El nombre debe tener entre 2 y 100 caracteres.");
+            errors.Add($"El nombre debe tener entre {AuthAndUserService.PersonNameMinLength} y {AuthAndUserService.PersonNameMaxLength} caracteres y contener solo letras y espacios.");
         }
         if (string.IsNullOrWhiteSpace(dto.Rut) || !RutValidator.IsValid(dto.Rut))
         {
-            errors.Add("El RUT ingresado no es válido (validación Módulo 11).");
+            errors.Add("El RUT ingresado no es válido (validación Módulo 11; ej: 12.345.678-5).");
         }
         if (!AuthAndUserService.IsValidEmail(correo))
         {
-            errors.Add("El correo no tiene un formato válido.");
+            errors.Add("El correo no tiene un formato válido (ej: nombre@dominio.cl).");
         }
-        if (string.IsNullOrWhiteSpace(dto.Password) || dto.Password.Length < 8)
+        if (!string.IsNullOrWhiteSpace(dto.Telefono) && !AuthAndUserService.IsValidChilePhone(dto.Telefono))
         {
-            errors.Add("La contraseña debe tener al menos 8 caracteres.");
+            errors.Add("El teléfono debe tener un formato chileno válido (ej: +56 9 1234 5678).");
+        }
+        if (!AuthAndUserService.IsValidPasswordLength(dto.Password))
+        {
+            errors.Add($"La contraseña debe tener entre {AuthAndUserService.PasswordMinLength} y {AuthAndUserService.PasswordMaxLength} caracteres.");
         }
         if (!string.IsNullOrWhiteSpace(dto.ConfirmPassword) && dto.Password != dto.ConfirmPassword)
         {
@@ -291,7 +304,7 @@ public class AuthController : ControllerBase
         {
             Run = run,
             Nombre = nombre,
-            ClaveAcceso = BCrypt.Net.BCrypt.HashPassword(dto.Password!),
+            ClaveAcceso = AuthAndUserService.HashPassword(dto.Password!),
             FechaNacimiento = fechaNac ?? new DateOnly(1998, 1, 1),
             FechaRegistro = DateOnly.FromDateTime(DateTime.Today),
             TipoCliente = true,

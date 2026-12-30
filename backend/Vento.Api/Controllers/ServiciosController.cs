@@ -85,6 +85,7 @@ public class ServiciosController : ControllerBase
         var items = await query
             .OrderByDescending(s => s.Destacado)
             .ThenByDescending(s => s.UltimaActividad)
+            .ThenBy(s => s.Sku)
             .Take(120)
             .ToListAsync();
 
@@ -105,7 +106,11 @@ public class ServiciosController : ControllerBase
             query = query.Where(s => s.OwnerRun == callerRun);
         }
 
-        var items = await query.OrderByDescending(s => s.UltimaActividad).Take(200).ToListAsync();
+        var items = await query
+            .OrderByDescending(s => s.UltimaActividad)
+            .ThenBy(s => s.Sku)
+            .Take(200)
+            .ToListAsync();
         var dtos = await _catalogoService.MapServiciosAsync(items);
         return Ok(ApiResponse<List<ServicioDto>>.Ok(dtos, "Portafolio propio obtenido."));
     }
